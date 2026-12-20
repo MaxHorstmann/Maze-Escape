@@ -532,10 +532,10 @@
             let dy = 0;
 
             // Calculate movement direction based on pressed keys
-            if (game.keys['ArrowUp'] || game.keys['w'] || game.keys['W']) dy -= moveSpeed;
-            if (game.keys['ArrowDown'] || game.keys['s'] || game.keys['S']) dy += moveSpeed;
-            if (game.keys['ArrowLeft'] || game.keys['a'] || game.keys['A']) dx -= moveSpeed;
-            if (game.keys['ArrowRight'] || game.keys['d'] || game.keys['D']) dx += moveSpeed;
+            if (game.keys['ArrowUp'] || game.keys['w']) dy -= moveSpeed;
+            if (game.keys['ArrowDown'] || game.keys['s']) dy += moveSpeed;
+            if (game.keys['ArrowLeft'] || game.keys['a']) dx -= moveSpeed;
+            if (game.keys['ArrowRight'] || game.keys['d']) dx += moveSpeed;
 
             // Move each axis independently so diagonal input slides along walls
             const movedX = dx !== 0 && tryMove(dx, 0);
@@ -777,22 +777,33 @@
         }
 
         // ==================== INPUT HANDLING ====================
-        document.addEventListener('keydown', (e) => {
-            const movementKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'W', 'a', 'A', 's', 'S', 'd', 'D'];
+        // Lowercase letter keys so Shift/Caps Lock changing between keydown and keyup can't leave a key stuck
+        function normalizeKey(key) {
+            return key.length === 1 ? key.toLowerCase() : key;
+        }
 
-            if (movementKeys.includes(e.key)) {
+        document.addEventListener('keydown', (e) => {
+            const movementKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd'];
+            const key = normalizeKey(e.key);
+
+            if (movementKeys.includes(key)) {
                 e.preventDefault();
-                game.keys[e.key] = true;
+                game.keys[key] = true;
             }
 
-            if (e.key === 'n' || e.key === 'N') {
+            if (key === 'n') {
                 e.preventDefault();
                 nextLevel();
             }
         });
 
         document.addEventListener('keyup', (e) => {
-            game.keys[e.key] = false;
+            game.keys[normalizeKey(e.key)] = false;
+        });
+
+        // Keyup never arrives if the window loses focus while a key is held
+        window.addEventListener('blur', () => {
+            game.keys = {};
         });
 
         // Touch/swipe support for mobile
