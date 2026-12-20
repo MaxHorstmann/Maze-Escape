@@ -444,6 +444,37 @@
             return true;
         }
 
+        // Moves the player along one axis. If blocked but the cell ahead is open, nudges the
+        // player toward the current cell's center line so turns don't need pixel-perfect alignment.
+        function tryMove(dx, dy) {
+            const { cellSize, moveSpeed } = CONFIG;
+            const { x, y } = game.player;
+
+            if (canMoveTo(x + dx, y + dy)) {
+                game.player.x = x + dx;
+                game.player.y = y + dy;
+                return true;
+            }
+
+            const cell = getGridPos(x, y);
+            const ahead = { x: cell.x + Math.sign(dx), y: cell.y + Math.sign(dy) };
+            if (game.maze[ahead.y]?.[ahead.x] !== 0) return false;
+
+            const offset = dx !== 0
+                ? cell.y * cellSize + cellSize / 2 - y
+                : cell.x * cellSize + cellSize / 2 - x;
+            if (offset === 0) return false;
+
+            const nudge = Math.sign(offset) * Math.min(Math.abs(offset), moveSpeed);
+            const nx = dx !== 0 ? x : x + nudge;
+            const ny = dx !== 0 ? y + nudge : y;
+            if (!canMoveTo(nx, ny)) return false;
+
+            game.player.x = nx;
+            game.player.y = ny;
+            return true;
+        }
+
         // Speed ramps up from adversaryStartSpeed to adversaryMaxSpeed over adversarySpeedRampTime
         function getAdversarySpeed() {
             const { adversaryStartSpeed, adversaryMaxSpeed, adversarySpeedRampTime } = CONFIG;
@@ -480,37 +511,27 @@
             if (game.won) return;
 
             const { moveSpeed, cellSize, adversaryDelay } = CONFIG;
-            let moved = false;
-            let newX = game.player.x;
-            let newY = game.player.y;
+            let dx = 0;
+            let dy = 0;
 
-            // Calculate new position based on pressed keys
-            if (game.keys['ArrowUp'] || game.keys['w'] || game.keys['W']) {
-                newY -= moveSpeed;
-                moved = true;
-            }
-            if (game.keys['ArrowDown'] || game.keys['s'] || game.keys['S']) {
-                newY += moveSpeed;
-                moved = true;
-            }
-            if (game.keys['ArrowLeft'] || game.keys['a'] || game.keys['A']) {
-                newX -= moveSpeed;
-                moved = true;
-            }
-            if (game.keys['ArrowRight'] || game.keys['d'] || game.keys['D']) {
-                newX += moveSpeed;
-                moved = true;
-            }
+            // Calculate movement direction based on pressed keys
+            if (game.keys['ArrowUp'] || game.keys['w'] || game.keys['W']) dy -= moveSpeed;
+            if (game.keys['ArrowDown'] || game.keys['s'] || game.keys['S']) dy += moveSpeed;
+            if (game.keys['ArrowLeft'] || game.keys['a'] || game.keys['A']) dx -= moveSpeed;
+            if (game.keys['ArrowRight'] || game.keys['d'] || game.keys['D']) dx += moveSpeed;
 
-            // Apply movement if valid
-            if (moved && canMoveTo(newX, newY)) {
+            // Move each axis independently so diagonal input slides along walls
+            const movedX = dx !== 0 && tryMove(dx, 0);
+            const movedY = dy !== 0 && tryMove(0, dy);
+
+            if (movedX || movedY) {
+                const newX = game.player.x;
+                const newY = game.player.y;
+
                 // Record first move time
                 if (!game.firstMoveTime) {
                     game.firstMoveTime = Date.now();
                 }
-
-                game.player.x = newX;
-                game.player.y = newY;
 
                 // Record player path
                 game.playerPath.push({ x: newX, y: newY });
