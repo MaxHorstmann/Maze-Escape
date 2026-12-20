@@ -606,25 +606,26 @@
                         game.adversary.x += (dx / distance) * speed;
                         game.adversary.y += (dy / distance) * speed;
                     }
-                } else if (game.adversary.pathIndex < game.playerPath.length - 1) {
-                    // Move along the player's path
-                    const target = game.playerPath[game.adversary.pathIndex];
-                    const dx = target.x - game.adversary.x;
-                    const dy = target.y - game.adversary.y;
-                    const distance = Math.sqrt(dx * dx + dy * dy);
+                } else {
+                    // Advance along the player's path by exactly `speed` pixels this frame,
+                    // carrying any leftover distance across recorded path points
+                    let remaining = speed;
+                    while (remaining > 0 && game.adversary.pathIndex < game.playerPath.length - 1) {
+                        const target = game.playerPath[game.adversary.pathIndex];
+                        const dx = target.x - game.adversary.x;
+                        const dy = target.y - game.adversary.y;
+                        const distance = Math.sqrt(dx * dx + dy * dy);
 
-                    if (distance < speed) {
-                        // Reached this point, move to next
-                        game.adversary.pathIndex++;
-                        if (game.adversary.pathIndex < game.playerPath.length) {
-                            const nextTarget = game.playerPath[game.adversary.pathIndex];
-                            game.adversary.x = nextTarget.x;
-                            game.adversary.y = nextTarget.y;
+                        if (distance <= remaining) {
+                            game.adversary.x = target.x;
+                            game.adversary.y = target.y;
+                            game.adversary.pathIndex++;
+                            remaining -= distance;
+                        } else {
+                            game.adversary.x += (dx / distance) * remaining;
+                            game.adversary.y += (dy / distance) * remaining;
+                            remaining = 0;
                         }
-                    } else {
-                        // Move towards current target
-                        game.adversary.x += (dx / distance) * speed;
-                        game.adversary.y += (dy / distance) * speed;
                     }
                 }
 
