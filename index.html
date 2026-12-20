@@ -43,7 +43,7 @@
         }
 
         #canvas-wrapper {
-            overflow: auto;
+            overflow: hidden;
             max-width: 90vw;
             max-height: 60vh;
             border: 4px solid #4ecdc4;
@@ -157,7 +157,7 @@
             cellSize: 30,
             baseSize: 11,      // Starting maze size (must be odd)
             sizeIncrement: 4,  // How much maze grows per level
-            maxSize: 201,      // Maximum maze size (very large, requires scrolling)
+            maxSize: 201,      // Maximum maze size (very large; the view follows the player)
             moveSpeed: 3,      // Pixels per frame
             adversaryDelay: 3000,  // ms before adversary starts chasing
             adversaryStartSpeed: 1.0,      // Initial speed once the fire activates (px/frame)
@@ -197,6 +197,7 @@
             playerPath: [],  // Record of player positions; the adversary chases by retracing this, not by pathfinding
             adversary: { x: 0, y: 0, active: false, pathIndex: 0, dropping: false, dropY: 0, killed: false, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 },
             firstMoveTime: null,  // Track when player first moves
+            camera: { x: 0, y: 0 },  // Top-left of the visible area, in maze pixel coordinates
             transitionTimeout: null,  // Pending auto-advance/restart after win or death
             bucket: { x: 0, y: 0, picked: false }  // Water bucket state
         };
@@ -296,13 +297,19 @@
 
 
         // ==================== RENDERING ====================
-        function centerViewOnPlayer() {
-            // Calculate scroll position to center player (player is already in pixel coords)
-            const scrollX = game.player.x - canvasWrapper.clientWidth / 2;
-            const scrollY = game.player.y - canvasWrapper.clientHeight / 2;
+        // Sizes the canvas to the visible area (not the whole maze) so large levels stay within browser canvas limits
+        function resizeCanvas() {
+            const border = 8;
+            canvas.width = Math.min(game.width * CONFIG.cellSize, Math.floor(window.innerWidth * 0.9) - border);
+            canvas.height = Math.min(game.height * CONFIG.cellSize, Math.floor(window.innerHeight * 0.6) - border);
+        }
 
-            // Instant scroll (smooth behavior creates lag with continuous movement)
-            canvasWrapper.scrollTo(scrollX, scrollY);
+        // Keeps the player centered in view, clamped to the maze edges
+        function updateCamera() {
+            const maxX = game.width * CONFIG.cellSize - canvas.width;
+            const maxY = game.height * CONFIG.cellSize - canvas.height;
+            game.camera.x = Math.max(0, Math.min(maxX, Math.round(game.player.x - canvas.width / 2)));
+            game.camera.y = Math.max(0, Math.min(maxY, Math.round(game.player.y - canvas.height / 2)));
         }
 
         function render() {
@@ -311,10 +318,18 @@
             // Clear canvas
             ctx.fillStyle = colors.wall;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            
-            // Draw maze
-            for (let y = 0; y < game.height; y++) {
-                for (let x = 0; x < game.width; x++) {
+
+            updateCamera();
+            ctx.save();
+            ctx.translate(-game.camera.x, -game.camera.y);
+
+            // Draw only the maze cells inside the visible area
+            const firstCol = Math.floor(game.camera.x / cellSize);
+            const lastCol = Math.min(game.width - 1, Math.floor((game.camera.x + canvas.width) / cellSize));
+            const firstRow = Math.floor(game.camera.y / cellSize);
+            const lastRow = Math.min(game.height - 1, Math.floor((game.camera.y + canvas.height) / cellSize));
+            for (let y = firstRow; y <= lastRow; y++) {
+                for (let x = firstCol; x <= lastCol; x++) {
                     if (game.maze[y][x] === 0) {
                         // Check if visited
                         const isVisited = game.visited.has(`${x},${y}`);
@@ -408,6 +423,8 @@
                     game.bucket.y * cellSize + cellSize / 2
                 );
             }
+
+            ctx.restore();
         }
 
         // ==================== GAME LOGIC ====================
@@ -591,15 +608,13 @@
                         messageEl.textContent = '💧 Bucket collected! Fire extinguished! 🔥';
                     }
                 }
-
-                centerViewOnPlayer();
             }
 
             // Animate fire dropping off screen
             if (game.adversary.dropping) {
                 game.adversary.dropY += CONFIG.fireDropSpeed;
                 // Stop dropping once fully off screen
-                if (game.adversary.dropY > canvas.height + cellSize) {
+                if (game.adversary.dropY > game.camera.y + canvas.height + cellSize) {
                     game.adversary.dropping = false;
                 }
             }
@@ -746,8 +761,7 @@
             game.bucket = { x: bucketPos.x, y: bucketPos.y, picked: false };
             
             // Setup canvas
-            canvas.width = game.width * CONFIG.cellSize;
-            canvas.height = game.height * CONFIG.cellSize;
+            resizeCanvas();
             
             // Reset UI
             movesEl.textContent = '0';
@@ -761,9 +775,6 @@
             updateTimer();
 
             render();
-
-            // Center view on player after a short delay to ensure canvas is rendered
-            setTimeout(() => centerViewOnPlayer(), 50);
 
             // Start game loop
             if (game.animationId) {
@@ -804,6 +815,11 @@
         // Keyup never arrives if the window loses focus while a key is held
         window.addEventListener('blur', () => {
             game.keys = {};
+        });
+
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            render();
         });
 
         // Touch/swipe support for mobile
