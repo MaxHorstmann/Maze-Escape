@@ -198,6 +198,7 @@
             playerPath: [],  // Record of player positions; the adversary chases by retracing this, not by pathfinding
             adversary: { x: 0, y: 0, active: false, pathIndex: 0, dropping: false, dropY: 0, killed: false, activatedAt: null, confused: false, confusedUntil: 0, confusedTarget: null, lastMistakeTime: 0 },
             firstMoveTime: null,  // Track when player first moves
+            transitionTimeout: null,  // Pending auto-advance/restart after win or death
             bucket: { x: 0, y: 0, picked: false }  // Water bucket state
         };
 
@@ -655,10 +656,7 @@
             messageEl.classList.add('win');
 
             // Auto-advance to next level after 2 seconds
-            setTimeout(() => {
-                messageEl.classList.remove('win');
-                nextLevel();
-            }, 2000);
+            game.transitionTimeout = setTimeout(nextLevel, 2000);
         }
 
         function die() {
@@ -668,10 +666,7 @@
             messageEl.classList.add('win');
 
             // Restart level after 1.5 seconds
-            setTimeout(() => {
-                messageEl.classList.remove('win');
-                startGame(game.level);
-            }, 1500);
+            game.transitionTimeout = setTimeout(() => startGame(game.level), 1500);
         }
 
         function updateTimer() {
@@ -682,6 +677,11 @@
         }
 
         function startGame(level = 1) {
+            // Cancel any pending auto-advance/restart so it can't fire after a manual level change
+            clearTimeout(game.transitionTimeout);
+            game.transitionTimeout = null;
+            messageEl.classList.remove('win');
+
             game.level = level;
             game.won = false;
             game.moves = 0;
