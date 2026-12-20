@@ -167,7 +167,7 @@
         </div>
         
         <div id="instructions">
-            Use Arrow Keys/WASD or Swipe to move • Press N for next level •
+            Use Arrow Keys/WASD or Swipe to move • Double-tap to run • Press N for next level •
             <a id="github-link" href="https://github.com/MaxHorstmann/Maze-Escape" target="_blank" rel="noopener" aria-label="Maze Escape on GitHub">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
                 GitHub
@@ -183,6 +183,10 @@
             sizeIncrement: 4,  // How much maze grows per level
             maxSize: 201,      // Maximum maze size (very large; the view follows the player)
             moveSpeed: 3,      // Pixels per frame
+            runMaxSpeed: 6,    // Top running speed (px/frame), reached by double-tapping a direction and holding it
+            runAcceleration: 0.15,  // px/frame gained each frame while running
+            runDeceleration: 0.12,  // px/frame lost each frame after letting go; doubled while holding the opposite direction
+            runDoubleTapWindow: 300, // ms between releasing a direction and pressing it again that counts as a double tap
             adversaryDelay: 3000,  // ms before adversary starts chasing
             adversaryStartSpeed: 1.0,      // Initial speed once the fire activates (px/frame)
             adversaryMaxSpeed: 3.2,        // Speed reached after ramping up (px/frame)
@@ -222,9 +226,20 @@
             adversary: { x: 0, y: 0, active: false, pathIndex: 0, dropping: false, dropY: 0, killed: false, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 },
             firstMoveTime: null,  // Track when player first moves
             camera: { x: 0, y: 0 },  // Top-left of the visible area, in maze pixel coordinates
+            run: { dir: null, speed: 0, held: false },  // Running (or skidding to a stop after a run) in one direction
+            lastRelease: { dir: null, time: 0 },  // Most recently released direction, for double-tap detection
             transitionTimeout: null,  // Pending auto-advance/restart after win or death
             bucket: { x: 0, y: 0, picked: false }  // Water bucket state
         };
+
+        const KEY_DIRECTIONS = {
+            ArrowUp: 'up', w: 'up', ArrowDown: 'down', s: 'down',
+            ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right'
+        };
+        const DIRECTION_VECTORS = {
+            up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 }
+        };
+        const OPPOSITE_DIRECTION = { up: 'down', down: 'up', left: 'right', right: 'left' };
 
         // ==================== DOM ELEMENTS ====================
         const canvas = document.getElementById('maze-canvas');
@@ -382,6 +397,26 @@
                 game.exit.y * cellSize + cellSize / 2
             );
             
+            // Draw a fading trail behind the player while running faster than walking speed
+            if (game.run.dir && game.run.speed > CONFIG.moveSpeed) {
+                const vec = DIRECTION_VECTORS[game.run.dir];
+                const strength = (game.run.speed - CONFIG.moveSpeed) / (CONFIG.runMaxSpeed - CONFIG.moveSpeed);
+                ctx.fillStyle = colors.player;
+                for (let i = 3; i >= 1; i--) {
+                    ctx.globalAlpha = 0.25 * strength * (1 - i / 4);
+                    ctx.beginPath();
+                    ctx.arc(
+                        game.player.x - vec.x * i * game.run.speed * 1.5,
+                        game.player.y - vec.y * i * game.run.speed * 1.5,
+                        cellSize / 2 - 4,
+                        0,
+                        Math.PI * 2
+                    );
+                    ctx.fill();
+                }
+                ctx.globalAlpha = 1;
+            }
+
             // Draw player (using pixel coordinates)
             ctx.fillStyle = colors.player;
             ctx.beginPath();
@@ -565,24 +600,82 @@
             return 0;
         }
 
+        function heldDirections() {
+            return Object.keys(DIRECTION_VECTORS).filter(dir =>
+                Object.keys(KEY_DIRECTIONS).some(key => KEY_DIRECTIONS[key] === dir && game.keys[key])
+            );
+        }
+
+        // Called on each fresh press of a direction (key or swipe); a quick second press starts a run
+        function pressDirection(dir) {
+            const { lastRelease } = game;
+            game.lastRelease = { dir: null, time: 0 };  // Pressing anything in between breaks a double tap
+            if (lastRelease.dir !== dir || Date.now() - lastRelease.time > CONFIG.runDoubleTapWindow) return;
+            // A skid in another direction can't be cancelled by starting a new run
+            if (game.run.dir && game.run.dir !== dir) return;
+            game.run = { dir, speed: Math.max(game.run.speed, CONFIG.moveSpeed), held: true };
+        }
+
+        function releaseDirection(dir) {
+            game.lastRelease = { dir, time: Date.now() };
+        }
+
+        // Accelerates while the run direction is the only one held; otherwise decelerates.
+        // Returns whether the player moved, or null once the run is over and normal walking applies.
+        function updateRun(held) {
+            const { moveSpeed, runMaxSpeed, runAcceleration, runDeceleration } = CONFIG;
+            const run = game.run;
+
+            run.held = run.held && held.length === 1 && held[0] === run.dir;
+            if (run.held) {
+                run.speed = Math.min(runMaxSpeed, run.speed + runAcceleration);
+            } else {
+                const braking = held.includes(OPPOSITE_DIRECTION[run.dir]);
+                run.speed -= braking ? runDeceleration * 2 : runDeceleration;
+                if (run.speed <= moveSpeed) {
+                    game.run = { dir: null, speed: 0, held: false };
+                    return null;
+                }
+            }
+
+            // Steps of at most walking speed so collisions behave exactly like walking
+            const vec = DIRECTION_VECTORS[run.dir];
+            let remaining = run.speed;
+            let moved = false;
+            while (remaining > 0) {
+                const step = Math.min(moveSpeed, remaining);
+                if (!tryMove(vec.x * step, vec.y * step)) {
+                    game.run = { dir: null, speed: 0, held: false };  // Ran into a wall
+                    break;
+                }
+                moved = true;
+                remaining -= step;
+            }
+            return moved;
+        }
+
         function updateGame() {
             if (game.won) return;
 
             const { moveSpeed, cellSize, adversaryDelay } = CONFIG;
-            let dx = 0;
-            let dy = 0;
+            const held = heldDirections();
+            let moved = game.run.dir ? updateRun(held) : null;
 
-            // Calculate movement direction based on pressed keys
-            if (game.keys['ArrowUp'] || game.keys['w']) dy -= moveSpeed;
-            if (game.keys['ArrowDown'] || game.keys['s']) dy += moveSpeed;
-            if (game.keys['ArrowLeft'] || game.keys['a']) dx -= moveSpeed;
-            if (game.keys['ArrowRight'] || game.keys['d']) dx += moveSpeed;
+            if (moved === null) {
+                let dx = 0;
+                let dy = 0;
+                for (const dir of held) {
+                    dx += DIRECTION_VECTORS[dir].x * moveSpeed;
+                    dy += DIRECTION_VECTORS[dir].y * moveSpeed;
+                }
 
-            // Move each axis independently so diagonal input slides along walls
-            const movedX = dx !== 0 && tryMove(dx, 0);
-            const movedY = dy !== 0 && tryMove(0, dy);
+                // Move each axis independently so diagonal input slides along walls
+                const movedX = dx !== 0 && tryMove(dx, 0);
+                const movedY = dy !== 0 && tryMove(0, dy);
+                moved = movedX || movedY;
+            }
 
-            if (movedX || movedY) {
+            if (moved) {
                 const newX = game.player.x;
                 const newY = game.player.y;
 
@@ -776,6 +869,8 @@
             game.adversary = { x: startX, y: startY, active: false, pathIndex: 0, dropping: false, dropY: 0, killed: false, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 };
             game.playerPath = [];
             game.firstMoveTime = null;
+            game.run = { dir: null, speed: 0, held: false };
+            game.lastRelease = { dir: null, time: 0 };
             
             // Set exit position (bottom-right corner area)
             game.exit = { x: game.width - 2, y: game.height - 2 };
@@ -818,11 +913,11 @@
         }
 
         document.addEventListener('keydown', (e) => {
-            const movementKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd'];
             const key = normalizeKey(e.key);
 
-            if (movementKeys.includes(key)) {
+            if (KEY_DIRECTIONS[key]) {
                 e.preventDefault();
+                if (!e.repeat && !game.keys[key]) pressDirection(KEY_DIRECTIONS[key]);
                 game.keys[key] = true;
             }
 
@@ -833,7 +928,9 @@
         });
 
         document.addEventListener('keyup', (e) => {
-            game.keys[normalizeKey(e.key)] = false;
+            const key = normalizeKey(e.key);
+            if (KEY_DIRECTIONS[key] && game.keys[key]) releaseDirection(KEY_DIRECTIONS[key]);
+            game.keys[key] = false;
         });
 
         // Keyup never arrives if the window loses focus while a key is held
@@ -861,6 +958,23 @@
             isTouching = true;
         }, { passive: false });
 
+        const SWIPE_KEYS = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
+        let swipeDir = null;
+
+        // Holds the arrow key for the current swipe direction; swiping the same way twice quickly runs
+        function setSwipeDirection(dir) {
+            if (dir === swipeDir) return;
+            if (swipeDir) {
+                game.keys[SWIPE_KEYS[swipeDir]] = false;
+                releaseDirection(swipeDir);
+            }
+            swipeDir = dir;
+            if (dir) {
+                pressDirection(dir);
+                game.keys[SWIPE_KEYS[dir]] = true;
+            }
+        }
+
         canvasWrapper.addEventListener('touchmove', (e) => {
             e.preventDefault();
             if (!isTouching) return;
@@ -869,41 +983,22 @@
             const deltaX = touch.clientX - touchStartX;
             const deltaY = touch.clientY - touchStartY;
 
-            // Clear all direction keys first
-            game.keys['ArrowUp'] = false;
-            game.keys['ArrowDown'] = false;
-            game.keys['ArrowLeft'] = false;
-            game.keys['ArrowRight'] = false;
-
             // Determine primary direction (threshold of 10 pixels)
             if (Math.abs(deltaX) > 10 || Math.abs(deltaY) > 10) {
                 if (Math.abs(deltaX) > Math.abs(deltaY)) {
-                    // Horizontal movement
-                    if (deltaX > 0) {
-                        game.keys['ArrowRight'] = true;
-                    } else {
-                        game.keys['ArrowLeft'] = true;
-                    }
+                    setSwipeDirection(deltaX > 0 ? 'right' : 'left');
                 } else {
-                    // Vertical movement
-                    if (deltaY > 0) {
-                        game.keys['ArrowDown'] = true;
-                    } else {
-                        game.keys['ArrowUp'] = true;
-                    }
+                    setSwipeDirection(deltaY > 0 ? 'down' : 'up');
                 }
+            } else {
+                setSwipeDirection(null);
             }
         }, { passive: false });
 
         canvasWrapper.addEventListener('touchend', (e) => {
             e.preventDefault();
             isTouching = false;
-
-            // Clear all direction keys
-            game.keys['ArrowUp'] = false;
-            game.keys['ArrowDown'] = false;
-            game.keys['ArrowLeft'] = false;
-            game.keys['ArrowRight'] = false;
+            setSwipeDirection(null);
         }, { passive: false });
 
         // Button handlers
