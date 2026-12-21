@@ -194,6 +194,9 @@
             adversaryMistakeChance: 0.004, // Per-frame chance of taking a wrong turn while active
             adversaryMistakeCooldown: 4000,// Minimum ms between wrong turns
             bucketCollisionDist: 0.7,  // Grid cells distance for bucket pickup
+            lockedExitFromLevel: 3,    // First level that can have a locked exit
+            lockedExitChance: 0.5,     // Chance that an eligible level has a locked exit
+            keyLevels: [1, 10, 20],    // Levels from which up to 1, 2, 3 keys may be needed
             fireDropSpeed: 5,    // Pixels per frame for fire drop animation
             colors: {
                 wall: '#2c3e50',
@@ -202,7 +205,9 @@
                 exit: '#27ae60',
                 visited: '#d5f4e6',
                 adversary: '#ff6b35',
-                bucket: '#3498db'
+                bucket: '#3498db',
+                key: '#f1c40f',
+                lockedExit: '#7f8c8d'
             }
         };
 
@@ -229,7 +234,8 @@
             run: { dir: null, speed: 0, held: false },  // Running (or skidding to a stop after a run) in one direction
             lastRelease: { dir: null, time: 0 },  // Most recently released direction, for double-tap detection
             transitionTimeout: null,  // Pending auto-advance/restart after win or death
-            bucket: { x: 0, y: 0, picked: false }  // Water bucket state
+            bucket: { x: 0, y: 0, picked: false },  // Water bucket state
+            exitKeys: []  // Keys needed to unlock the exit: [{ x, y, picked }] in grid coordinates
         };
 
         const KEY_DIRECTIONS = {
@@ -334,6 +340,73 @@
             return { x: Math.floor(width / 2), y: Math.floor(height / 2) };
         }
 
+        // Breadth-first distance (in steps) from each source cell to every open cell; -1 if unreachable
+        function mazeDistances(grid, sources) {
+            const dist = grid.map(row => row.map(() => -1));
+            const queue = [];
+            for (const cell of sources) {
+                dist[cell.y][cell.x] = 0;
+                queue.push(cell);
+            }
+            for (let i = 0; i < queue.length; i++) {
+                const { x, y } = queue[i];
+                for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    if (grid[ny]?.[nx] === 0 && dist[ny][nx] === -1) {
+                        dist[ny][nx] = dist[y][x] + 1;
+                        queue.push({ x: nx, y: ny });
+                    }
+                }
+            }
+            return dist;
+        }
+
+        // How many keys lock this level's exit (0 = unlocked)
+        function rollKeyCount(level) {
+            if (level < CONFIG.lockedExitFromLevel || Math.random() >= CONFIG.lockedExitChance) return 0;
+            const maxKeys = CONFIG.keyLevels.filter(fromLevel => level >= fromLevel).length;
+            return 1 + Math.floor(Math.random() * maxKeys);
+        }
+
+        // Places keys in side branches off the start-to-exit route, as deep as possible and spread apart,
+        // so collecting them always means a detour
+        function getKeySpots(count, grid, start, exit, avoid) {
+            const fromStart = mazeDistances(grid, [start]);
+            const fromExit = mazeDistances(grid, [exit]);
+            const routeLength = fromStart[exit.y][exit.x];
+            const route = [];
+            const openCells = [];
+            grid.forEach((row, y) => row.forEach((wall, x) => {
+                if (wall !== 0) return;
+                openCells.push({ x, y });
+                if (fromStart[y][x] + fromExit[y][x] === routeLength) route.push({ x, y });
+            }));
+            const offRoute = mazeDistances(grid, route);
+
+            const taken = [...avoid];
+            const spots = [];
+            const minDetour = Math.max(2, Math.floor(grid.length / 6));
+            for (let i = 0; i < count; i++) {
+                const free = openCells.filter(c => !taken.some(t => t.x === c.x && t.y === c.y) && offRoute[c.y][c.x] > 0);
+                const deep = free.filter(c => offRoute[c.y][c.x] >= minDetour);
+                const candidates = deep.length > 0 ? deep : free;
+                if (candidates.length === 0) break;
+
+                // Pick randomly among the quarter of candidates farthest from everything already placed
+                const spread = c => Math.min(...taken.map(t => Math.abs(t.x - c.x) + Math.abs(t.y - c.y)));
+                candidates.sort((a, b) => spread(b) - spread(a));
+                const pool = candidates.slice(0, Math.max(1, Math.ceil(candidates.length / 4)));
+                const spot = pool[Math.floor(Math.random() * pool.length)];
+                spots.push(spot);
+                taken.push(spot);
+            }
+            return spots;
+        }
+
+        function keysRemaining() {
+            return game.exitKeys.filter(key => !key.picked).length;
+        }
 
         // ==================== RENDERING ====================
         // Sizes the canvas to the visible area (not the whole maze) so large levels stay within browser canvas limits
@@ -378,8 +451,9 @@
                 }
             }
             
-            // Draw exit
-            ctx.fillStyle = colors.exit;
+            // Draw exit (grey with a lock while keys are still missing)
+            const exitLocked = keysRemaining() > 0;
+            ctx.fillStyle = exitLocked ? colors.lockedExit : colors.exit;
             ctx.fillRect(
                 game.exit.x * cellSize + 2,
                 game.exit.y * cellSize + 2,
@@ -392,10 +466,30 @@
             ctx.font = `${cellSize * 0.6}px Arial`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText('🚪', 
+            ctx.fillText(exitLocked ? '🔒' : '🚪',
                 game.exit.x * cellSize + cellSize / 2,
                 game.exit.y * cellSize + cellSize / 2
             );
+
+            // Draw keys not yet collected
+            for (const key of game.exitKeys) {
+                if (key.picked) continue;
+                ctx.fillStyle = colors.key;
+                ctx.beginPath();
+                ctx.arc(
+                    key.x * cellSize + cellSize / 2,
+                    key.y * cellSize + cellSize / 2,
+                    cellSize / 2 - 4,
+                    0,
+                    Math.PI * 2
+                );
+                ctx.fill();
+                ctx.font = `${cellSize * 0.5}px Arial`;
+                ctx.fillText('🔑',
+                    key.x * cellSize + cellSize / 2,
+                    key.y * cellSize + cellSize / 2
+                );
+            }
             
             // Draw a fading trail behind the player while running faster than walking speed
             if (game.run.dir && game.run.speed > CONFIG.moveSpeed) {
@@ -703,7 +797,24 @@
                     Math.pow(gridPos.y - game.exit.y, 2)
                 );
                 if (distToExit < 0.5) {
-                    win();
+                    const remaining = keysRemaining();
+                    if (remaining === 0) {
+                        win();
+                    } else if (game.lockedMessageCell !== cellKey) {
+                        messageEl.textContent = `🔒 The exit is locked! Find ${remaining} more ${remaining === 1 ? 'key' : 'keys'} 🔑`;
+                    }
+                }
+                game.lockedMessageCell = distToExit < 0.5 ? cellKey : null;
+
+                // Check key pickup
+                for (const key of game.exitKeys) {
+                    if (!key.picked && key.x === gridPos.x && key.y === gridPos.y) {
+                        key.picked = true;
+                        const remaining = keysRemaining();
+                        messageEl.textContent = remaining === 0
+                            ? '🔓 All keys found! The exit is unlocked! 🚪'
+                            : `🔑 Key found! ${remaining} more to go`;
+                    }
                 }
 
                 // Check bucket collision
@@ -878,6 +989,13 @@
             // Place water bucket at detour location
             const bucketPos = getBucketSpot(game.width, game.height, game.maze);
             game.bucket = { x: bucketPos.x, y: bucketPos.y, picked: false };
+
+            // Maybe lock the exit behind keys hidden in side branches
+            const start = { x: 1, y: 1 };
+            const keyCount = rollKeyCount(level);
+            game.exitKeys = getKeySpots(keyCount, game.maze, start, game.exit, [start, game.exit, game.bucket])
+                .map(spot => ({ ...spot, picked: false }));
+            game.lockedMessageCell = null;
             
             // Setup canvas
             resizeCanvas();
@@ -885,7 +1003,11 @@
             // Reset UI
             movesEl.textContent = '0';
             levelEl.textContent = level;
-            messageEl.textContent = 'Find the exit! 🚪';
+            messageEl.textContent = game.exitKeys.length === 0
+                ? 'Find the exit! 🚪'
+                : game.exitKeys.length === 1
+                    ? 'The exit is locked! Find the key 🔑'
+                    : `The exit is locked! Find all ${game.exitKeys.length} keys 🔑`;
             
             // Start timer
             clearInterval(game.timerInterval);
