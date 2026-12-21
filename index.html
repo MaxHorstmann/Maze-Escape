@@ -194,6 +194,9 @@
             adversaryMistakeChance: 0.004, // Per-frame chance of taking a wrong turn while active
             adversaryMistakeCooldown: 4000,// Minimum ms between wrong turns
             bucketCollisionDist: 0.7,  // Grid cells distance for bucket pickup
+            bucketLevels: [1, 6, 15, 25],  // Levels from which there are 1, 2, 3, 4 water buckets
+            fireRespawnDelay: 4000,    // ms after a bucket puts the fire out until a new fire starts at the start
+            fireSpeedupPerFire: 0.25,  // Each new fire is this much faster (fraction of the base speed) than the last
             lockedExitFromLevel: 3,    // First level that can have a locked exit
             lockedExitChance: 0.5,     // Chance that an eligible level has a locked exit
             keyLevels: [1, 10, 20],    // Levels from which up to 1, 2, 3 keys may be needed
@@ -228,13 +231,16 @@
             keys: {},  // Track pressed keys
             animationId: null,
             playerPath: [],  // Record of player positions; the adversary chases by retracing this, not by pathfinding
-            adversary: { x: 0, y: 0, active: false, pathIndex: 0, dropping: false, dropY: 0, killed: false, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 },
+            adversary: { x: 0, y: 0, active: false, pathIndex: 0, dropping: false, dropY: 0, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 },
+            firesExtinguished: 0,  // Each bucket puts out a fire; every new fire is faster
+            nextFireAt: null,      // When the next fire starts at the maze start (ms timestamp)
+            fireRampCarry: 0,      // ms of speed ramp-up the extinguished fire had, carried over to the next one
             firstMoveTime: null,  // Track when player first moves
             camera: { x: 0, y: 0 },  // Top-left of the visible area, in maze pixel coordinates
             run: { dir: null, speed: 0, held: false },  // Running (or skidding to a stop after a run) in one direction
             lastRelease: { dir: null, time: 0 },  // Most recently released direction, for double-tap detection
             transitionTimeout: null,  // Pending auto-advance/restart after win or death
-            bucket: { x: 0, y: 0, picked: false },  // Water bucket state
+            buckets: [],  // Water buckets: [{ x, y, picked }] in grid coordinates
             exitKeys: []  // Keys needed to unlock the exit: [{ x, y, picked }] in grid coordinates
         };
 
@@ -311,33 +317,36 @@
             return maze;
         }
 
-        // Find bucket position as detour from optimal path
-        function getBucketSpot(width, height, grid) {
+        // Spreads buckets along the start-to-exit route (at most a few steps off it), so the player can
+        // hop from one to the next; returns them in route order
+        function getBucketSpots(count, grid, start, exit) {
+            const fromStart = mazeDistances(grid, [start]);
+            const fromExit = mazeDistances(grid, [exit]);
+            const routeLength = fromStart[exit.y][exit.x];
+            const route = [];
             const openCells = [];
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    if (grid[y][x] === 0) {
-                        openCells.push({ x: x, y: y });
-                    }
-                }
+            grid.forEach((row, y) => row.forEach((wall, x) => {
+                if (wall !== 0 || (x === start.x && y === start.y) || (x === exit.x && y === exit.y)) return;
+                openCells.push({ x, y });
+                if (fromStart[y][x] + fromExit[y][x] === routeLength) route.push({ x, y });
+            }));
+            const offRoute = mazeDistances(grid, route);
+
+            const spots = [];
+            for (let i = 0; i < count; i++) {
+                // Where along the route the bucket's side branch leaves it
+                const from = (i + 0.5) / (count + 1) * routeLength;
+                const to = (i + 1.5) / (count + 1) * routeLength;
+                const free = openCells.filter(c => !spots.some(t => t.x === c.x && t.y === c.y));
+                const near = free.filter(c => {
+                    const progress = fromStart[c.y][c.x] - offRoute[c.y][c.x];
+                    return offRoute[c.y][c.x] <= 3 && progress >= from && progress < to;
+                });
+                const candidates = near.length > 0 ? near : free;
+                if (candidates.length === 0) break;
+                spots.push(candidates[Math.floor(Math.random() * candidates.length)]);
             }
-
-            const startCorner = { x: 1, y: 1 };
-            const endCorner = { x: width - 2, y: height - 2 };
-            const totalDist = Math.sqrt(Math.pow(endCorner.x - startCorner.x, 2) + Math.pow(endCorner.y - startCorner.y, 2));
-            const minDistFromCorners = totalDist * 0.25;
-
-            const filtered = openCells.filter(cell => {
-                const toStart = Math.sqrt(Math.pow(cell.x - startCorner.x, 2) + Math.pow(cell.y - startCorner.y, 2));
-                const toEnd = Math.sqrt(Math.pow(cell.x - endCorner.x, 2) + Math.pow(cell.y - endCorner.y, 2));
-                return toStart > minDistFromCorners && toEnd > minDistFromCorners;
-            });
-
-            if (filtered.length > 0) {
-                return filtered[Math.floor(Math.random() * filtered.length)];
-            }
-            
-            return { x: Math.floor(width / 2), y: Math.floor(height / 2) };
+            return spots;
         }
 
         // Breadth-first distance (in steps) from each source cell to every open cell; -1 if unreachable
@@ -553,13 +562,14 @@
                 );
             }
 
-            // Draw water bucket if not picked up
-            if (!game.bucket.picked) {
+            // Draw water buckets not yet picked up
+            for (const bucket of game.buckets) {
+                if (bucket.picked) continue;
                 ctx.fillStyle = colors.bucket;
                 ctx.beginPath();
                 ctx.arc(
-                    game.bucket.x * cellSize + cellSize / 2,
-                    game.bucket.y * cellSize + cellSize / 2,
+                    bucket.x * cellSize + cellSize / 2,
+                    bucket.y * cellSize + cellSize / 2,
                     cellSize / 2 - 4,
                     0,
                     Math.PI * 2
@@ -572,8 +582,8 @@
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillText('💧',
-                    game.bucket.x * cellSize + cellSize / 2,
-                    game.bucket.y * cellSize + cellSize / 2
+                    bucket.x * cellSize + cellSize / 2,
+                    bucket.y * cellSize + cellSize / 2
                 );
             }
 
@@ -644,13 +654,15 @@
             return true;
         }
 
-        // Speed ramps up from adversaryStartSpeed to adversaryMaxSpeed over adversarySpeedRampTime
+        // Speed ramps up from adversaryStartSpeed to adversaryMaxSpeed over adversarySpeedRampTime,
+        // multiplied up for every fire already put out
         function getAdversarySpeed() {
-            const { adversaryStartSpeed, adversaryMaxSpeed, adversarySpeedRampTime } = CONFIG;
-            if (!game.adversary.activatedAt) return adversaryStartSpeed;
+            const { adversaryStartSpeed, adversaryMaxSpeed, adversarySpeedRampTime, fireSpeedupPerFire } = CONFIG;
+            const multiplier = 1 + game.firesExtinguished * fireSpeedupPerFire;
+            if (!game.adversary.activatedAt) return adversaryStartSpeed * multiplier;
             const elapsed = Date.now() - game.adversary.activatedAt;
             const t = Math.min(elapsed / adversarySpeedRampTime, 1);
-            return adversaryStartSpeed + t * (adversaryMaxSpeed - adversaryStartSpeed);
+            return (adversaryStartSpeed + t * (adversaryMaxSpeed - adversaryStartSpeed)) * multiplier;
         }
 
         // Builds a wrong-turn detour for the adversary: to its current cell's center, into a random
@@ -776,6 +788,7 @@
                 // Record first move time
                 if (!game.firstMoveTime) {
                     game.firstMoveTime = Date.now();
+                    game.nextFireAt = game.firstMoveTime + adversaryDelay;
                 }
 
                 // Record player path
@@ -817,24 +830,21 @@
                     }
                 }
 
-                // Check bucket collision
-                if (!game.bucket.picked) {
-                    const distToBucket = Math.sqrt(
-                        Math.pow(gridPos.x - game.bucket.x, 2) +
-                        Math.pow(gridPos.y - game.bucket.y, 2)
-                    );
-                    if (distToBucket < CONFIG.bucketCollisionDist) {
-                        // Pick up bucket - it disappears
-                        game.bucket.picked = true;
-                        // Mark the fire as killed (even if it hasn't activated yet) and animate it away if visible
-                        game.adversary.killed = true;
-                        if (game.adversary.active) {
-                            game.adversary.dropping = true;
-                            game.adversary.dropY = game.adversary.y;
-                            game.adversary.active = false;
-                        }
-                        messageEl.textContent = '💧 Bucket collected! Fire extinguished! 🔥';
+                // Check bucket pickup: puts out the current (or pending) fire; a faster one follows
+                for (const bucket of game.buckets) {
+                    if (bucket.picked || gridPos.x !== bucket.x || gridPos.y !== bucket.y) continue;
+                    bucket.picked = true;
+                    if (game.adversary.active) {
+                        game.fireRampCarry = Date.now() - game.adversary.activatedAt;
+                        game.adversary.dropping = true;
+                        game.adversary.dropY = game.adversary.y;
+                        game.adversary.active = false;
                     }
+                    game.firesExtinguished++;
+                    game.nextFireAt = Date.now() + CONFIG.fireRespawnDelay;
+                    const left = game.buckets.filter(b => !b.picked).length;
+                    messageEl.textContent = `💧 Fire out! A faster one starts in ${CONFIG.fireRespawnDelay / 1000}s` +
+                        (left === 0 ? ' (no buckets left!)' : ` (${left} ${left === 1 ? 'bucket' : 'buckets'} left)`);
                 }
             }
 
@@ -847,11 +857,17 @@
                 }
             }
 
-            // Activate adversary after delay (but not if it was killed by bucket)
-            if (game.firstMoveTime && !game.adversary.active && !game.adversary.killed) {
-                if (Date.now() - game.firstMoveTime >= adversaryDelay) {
-                    game.adversary.active = true;
-                    game.adversary.activatedAt = Date.now();
+            // Start the next fire at the maze start; it retraces the player's whole path from the beginning
+            if (game.nextFireAt !== null && Date.now() >= game.nextFireAt && !game.adversary.active) {
+                game.nextFireAt = null;
+                const start = { x: 1.5 * cellSize, y: 1.5 * cellSize };
+                game.adversary = {
+                    ...game.adversary, ...start, active: true, pathIndex: 0, dropping: false,
+                    activatedAt: Date.now() - game.fireRampCarry,
+                    confused: false, confusedRoute: [], lastMistakeTime: 0
+                };
+                if (game.firesExtinguished > 0) {
+                    messageEl.textContent = '🔥 A faster fire has started! 🔥';
                 }
             }
 
@@ -977,7 +993,10 @@
             game.lastCellKey = '1,1';
 
             // Reset adversary
-            game.adversary = { x: startX, y: startY, active: false, pathIndex: 0, dropping: false, dropY: 0, killed: false, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 };
+            game.adversary = { x: startX, y: startY, active: false, pathIndex: 0, dropping: false, dropY: 0, activatedAt: null, confused: false, confusedRoute: [], lastMistakeTime: 0 };
+            game.firesExtinguished = 0;
+            game.nextFireAt = null;
+            game.fireRampCarry = 0;
             game.playerPath = [];
             game.firstMoveTime = null;
             game.run = { dir: null, speed: 0, held: false };
@@ -986,14 +1005,15 @@
             // Set exit position (bottom-right corner area)
             game.exit = { x: game.width - 2, y: game.height - 2 };
             
-            // Place water bucket at detour location
-            const bucketPos = getBucketSpot(game.width, game.height, game.maze);
-            game.bucket = { x: bucketPos.x, y: bucketPos.y, picked: false };
+            // Place water buckets along the way to the exit
+            const start = { x: 1, y: 1 };
+            const bucketCount = CONFIG.bucketLevels.filter(fromLevel => level >= fromLevel).length;
+            game.buckets = getBucketSpots(bucketCount, game.maze, start, game.exit)
+                .map(spot => ({ ...spot, picked: false }));
 
             // Maybe lock the exit behind keys hidden in side branches
-            const start = { x: 1, y: 1 };
             const keyCount = rollKeyCount(level);
-            game.exitKeys = getKeySpots(keyCount, game.maze, start, game.exit, [start, game.exit, game.bucket])
+            game.exitKeys = getKeySpots(keyCount, game.maze, start, game.exit, [start, game.exit, ...game.buckets])
                 .map(spot => ({ ...spot, picked: false }));
             game.lockedMessageCell = null;
             
