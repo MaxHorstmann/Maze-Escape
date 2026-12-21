@@ -203,6 +203,13 @@
             fireDropSpeed: 5,    // Pixels per frame for fire drop animation
             minimapMaxSize: 160,  // Max minimap size in px (shown when the maze doesn't fit on screen)
             minimapMargin: 10,    // Gap between the minimap and the canvas edge in px
+            motherFireFromLevel: 8,      // First level with a mother fire
+            motherFireRadius: 45,        // px; the mother fire is about 3 cells wide
+            motherFireSpeed: 0.8,        // px per frame; floats over walls straight toward the player
+            motherFireShotRange: 10,     // Cells; only shoots when the player is this close
+            motherFireShotInterval: [1500, 4000],  // Random ms between shots
+            childFireSpeed: 4.5,         // px per frame; child fires fly straight down corridors
+            childFireRadius: 7,          // px
             colors: {
                 wall: '#2c3e50',
                 path: '#ecf0f1',
@@ -243,6 +250,8 @@
             lastRelease: { dir: null, time: 0 },  // Most recently released direction, for double-tap detection
             transitionTimeout: null,  // Pending auto-advance/restart after win or death
             buckets: [],  // Water buckets: [{ x, y, picked }] in grid coordinates
+            motherFire: null,  // Big fire hovering over the maze on higher levels: { x, y, nextShotAt } in px
+            childFires: [],    // Small fires shot by the mother fire: [{ x, y, dx, dy }] in px, dx/dy a unit axis vector
             exitKeys: []  // Keys needed to unlock the exit: [{ x, y, picked }] in grid coordinates
         };
 
@@ -451,6 +460,34 @@
             }));
         }
 
+        function drawFireBall(x, y, radius, alpha) {
+            const glow = ctx.createRadialGradient(x, y, radius * 0.2, x, y, radius);
+            glow.addColorStop(0, 'rgba(255, 241, 118, 1)');
+            glow.addColorStop(0.45, 'rgba(255, 107, 53, 1)');
+            glow.addColorStop(1, 'rgba(192, 57, 43, 0)');
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+        }
+
+        // Mother fire floats above the maze, so it's drawn last (semi-transparent so the maze shows through)
+        function drawMotherFire() {
+            for (const c of game.childFires) {
+                drawFireBall(c.x, c.y, CONFIG.childFireRadius * 1.6, 1);
+            }
+            const m = game.motherFire;
+            if (!m) return;
+            const pulse = 1 + 0.06 * Math.sin(Date.now() / 150);
+            drawFireBall(m.x, m.y, CONFIG.motherFireRadius * 1.25 * pulse, 0.85);
+            ctx.font = `${CONFIG.motherFireRadius * 1.1}px Arial`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('🔥', m.x, m.y);
+        }
+
         // Overview of the whole maze in the top-right corner, with the visible area outlined in red.
         // Only shown when the maze doesn't fit on screen.
         function drawMinimap() {
@@ -472,7 +509,8 @@
                 return sx > left - cellSize && sx < left + w + cellSize && sy > top - cellSize && sy < top + h + cellSize;
             };
             const fade = covers(game.player.x, game.player.y) ||
-                (game.adversary.active && covers(game.adversary.x, game.adversary.y));
+                (game.adversary.active && covers(game.adversary.x, game.adversary.y)) ||
+                (game.motherFire && covers(game.motherFire.x, game.motherFire.y));
 
             ctx.save();
             ctx.globalAlpha = fade ? 0.35 : 0.9;
@@ -499,6 +537,17 @@
             game.exitKeys.filter(k => !k.picked).forEach(k => cellDot(k, colors.key));
             game.buckets.filter(b => !b.picked).forEach(b => cellDot(b, colors.bucket));
             if (game.adversary.active) dot(game.adversary.x, game.adversary.y, colors.adversary, '#fff');
+            game.childFires.forEach(c => dot(c.x, c.y, colors.adversary));
+            if (game.motherFire) {
+                const m = toMap(game.motherFire.x, game.motherFire.y);
+                ctx.fillStyle = colors.adversary;
+                ctx.beginPath();
+                ctx.arc(m.x, m.y, Math.max(4, CONFIG.motherFireRadius / cellSize * scale), 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
             dot(game.player.x, game.player.y, colors.player, '#fff');
 
             // Visible area
@@ -662,6 +711,8 @@
                     bucket.y * cellSize + cellSize / 2
                 );
             }
+
+            drawMotherFire();
 
             ctx.restore();
 
@@ -1008,7 +1059,69 @@
                 }
             }
 
+            if (!game.won) updateMotherFire();
+
             render();
+        }
+
+        // Picks a direction toward the player that is open from the given cell, preferring the longer axis
+        function childFireDirection(cell) {
+            const dx = game.player.x - (cell.x + 0.5) * CONFIG.cellSize;
+            const dy = game.player.y - (cell.y + 0.5) * CONFIG.cellSize;
+            const horizontal = { x: Math.sign(dx), y: 0 };
+            const vertical = { x: 0, y: Math.sign(dy) };
+            const options = Math.abs(dx) >= Math.abs(dy) ? [horizontal, vertical] : [vertical, horizontal];
+            return options.find(d => (d.x || d.y) && game.maze[cell.y + d.y]?.[cell.x + d.x] === 0) || null;
+        }
+
+        // The mother fire drifts over the walls toward the player and shoots child fires that
+        // fly straight along the corridors until they hit a wall
+        function updateMotherFire() {
+            const m = game.motherFire;
+            const { cellSize, motherFireSpeed, motherFireRadius, motherFireShotRange, motherFireShotInterval,
+                childFireSpeed, childFireRadius } = CONFIG;
+            const playerRadius = cellSize / 2 - 4;
+
+            // Child fires keep flying even after their mother is gone
+            game.childFires = game.childFires.filter(c => {
+                c.x += c.dx * childFireSpeed;
+                c.y += c.dy * childFireSpeed;
+                const front = getGridPos(c.x + c.dx * childFireRadius, c.y + c.dy * childFireRadius);
+                return game.maze[front.y]?.[front.x] === 0;
+            });
+            for (const c of game.childFires) {
+                if (Math.hypot(game.player.x - c.x, game.player.y - c.y) < childFireRadius + playerRadius - 2) {
+                    die();
+                    return;
+                }
+            }
+
+            if (!m || !game.firstMoveTime) return;
+            const dx = game.player.x - m.x;
+            const dy = game.player.y - m.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist > motherFireSpeed) {
+                m.x += dx / dist * motherFireSpeed;
+                m.y += dy / dist * motherFireSpeed;
+            }
+            if (dist < motherFireRadius + playerRadius / 2) {
+                die();
+                return;
+            }
+
+            const [minGap, maxGap] = motherFireShotInterval;
+            if (m.nextShotAt === null) m.nextShotAt = Date.now() + minGap + Math.random() * (maxGap - minGap);
+            if (Date.now() < m.nextShotAt || dist > motherFireShotRange * cellSize) return;
+
+            // Shots start from the corridor cell under the mother fire; over a wall it waits a moment
+            const cell = getGridPos(m.x, m.y);
+            const dir = game.maze[cell.y]?.[cell.x] === 0 ? childFireDirection(cell) : null;
+            if (!dir) {
+                m.nextShotAt = Date.now() + 200;
+                return;
+            }
+            game.childFires.push({ x: (cell.x + 0.5) * cellSize, y: (cell.y + 0.5) * cellSize, dx: dir.x, dy: dir.y });
+            m.nextShotAt = Date.now() + minGap + Math.random() * (maxGap - minGap);
         }
 
         function gameLoop() {
@@ -1098,6 +1211,13 @@
             game.exitKeys = getKeySpots(keyCount, game.maze, start, game.exit, [start, game.exit, ...game.buckets])
                 .map(spot => ({ ...spot, picked: false }));
             game.lockedMessageCell = null;
+
+            // Higher levels get a mother fire, starting in a far corner (top-right or bottom-left)
+            const corner = Math.random() < 0.5 ? { x: game.width - 2, y: 1 } : { x: 1, y: game.height - 2 };
+            game.motherFire = level >= CONFIG.motherFireFromLevel
+                ? { x: (corner.x + 0.5) * cellSize, y: (corner.y + 0.5) * cellSize, nextShotAt: null }
+                : null;
+            game.childFires = [];
             
             // Setup canvas
             resizeCanvas();
