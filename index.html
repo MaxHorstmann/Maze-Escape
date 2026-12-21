@@ -182,14 +182,17 @@
             baseSize: 11,      // Starting maze size (must be odd)
             sizeIncrement: 4,  // How much maze grows per level
             maxSize: 201,      // Maximum maze size (very large; the view follows the player)
-            moveSpeed: 3,      // Pixels per frame
-            runMaxSpeed: 6,    // Top running speed (px/frame), reached by double-tapping a direction and holding it
-            runAcceleration: 0.15,  // px/frame gained each frame while running
-            runDeceleration: 0.12,  // px/frame lost each frame after letting go; doubled while holding the opposite direction
+            moveSpeed: 6,      // Pixels per frame
+            runMaxSpeed: 12,   // Top running speed (px/frame), reached by double-tapping a direction and holding it
+            runAcceleration: 0.6,   // px/frame gained each frame while running
+            runDeceleration: 0.48,  // px/frame lost each frame after letting go; doubled while holding the opposite direction
             runDoubleTapWindow: 300, // ms between releasing a direction and pressing it again that counts as a double tap
             adversaryDelay: 3000,  // ms before adversary starts chasing
-            adversaryStartSpeed: 1.0,      // Initial speed once the fire activates (px/frame)
-            adversaryMaxSpeed: 3.2,        // Speed reached after ramping up (px/frame)
+            adversaryStartSpeed: 2.0,      // Initial speed once the fire activates (px/frame)
+            adversaryMaxSpeed: 6.4,        // Speed reached after ramping up (px/frame)
+            fasterFiresFromLevel: 10,      // From this level on, the fire's top speed grows each level...
+            fireSpeedupPerLevel: 0.04,     // ...by this fraction of adversaryMaxSpeed per level...
+            adversaryMaxSpeedCap: 10.5,    // ...up to this (px/frame; just under running speed)
             adversarySpeedRampTime: 45000, // ms for the fire to ramp from start to max speed
             adversaryMistakeChance: 0.004, // Per-frame chance of taking a wrong turn while active
             adversaryMistakeCooldown: 4000,// Minimum ms between wrong turns
@@ -200,15 +203,15 @@
             lockedExitFromLevel: 3,    // First level that can have a locked exit
             lockedExitChance: 0.5,     // Chance that an eligible level has a locked exit
             keyLevels: [1, 10, 20],    // Levels from which up to 1, 2, 3 keys may be needed
-            fireDropSpeed: 5,    // Pixels per frame for fire drop animation
+            fireDropSpeed: 10,   // Pixels per frame for fire drop animation
             minimapMaxSize: 160,  // Max minimap size in px (shown when the maze doesn't fit on screen)
             minimapMargin: 10,    // Gap between the minimap and the canvas edge in px
             motherFireFromLevel: 8,      // First level with a mother fire
             motherFireRadius: 45,        // px; the mother fire is about 3 cells wide
-            motherFireSpeed: 0.8,        // px per frame; floats over walls straight toward the player
+            motherFireSpeed: 1.6,        // px per frame; floats over walls straight toward the player
             motherFireShotRange: 10,     // Cells; only shoots when the player is this close
             motherFireShotInterval: [1500, 4000],  // Random ms between shots
-            childFireSpeed: 4.5,         // px per frame; child fires fly straight down corridors
+            childFireSpeed: 9,           // px per frame; child fires fly straight down corridors
             childFireRadius: 7,          // px
             colors: {
                 wall: '#2c3e50',
@@ -783,15 +786,23 @@
             return true;
         }
 
-        // Speed ramps up from adversaryStartSpeed to adversaryMaxSpeed over adversarySpeedRampTime,
+        // Top fire speed for a level: higher levels ramp up to a faster top speed, so the player has to run
+        function getAdversaryMaxSpeed(level) {
+            const { adversaryMaxSpeed, fasterFiresFromLevel, fireSpeedupPerLevel, adversaryMaxSpeedCap } = CONFIG;
+            const levelsAbove = Math.max(0, level - fasterFiresFromLevel + 1);
+            return Math.min(adversaryMaxSpeedCap, adversaryMaxSpeed * (1 + levelsAbove * fireSpeedupPerLevel));
+        }
+
+        // Speed ramps up from adversaryStartSpeed to the level's top speed over adversarySpeedRampTime,
         // multiplied up for every fire already put out
         function getAdversarySpeed() {
-            const { adversaryStartSpeed, adversaryMaxSpeed, adversarySpeedRampTime, fireSpeedupPerFire } = CONFIG;
+            const { adversaryStartSpeed, adversarySpeedRampTime, fireSpeedupPerFire } = CONFIG;
             const multiplier = 1 + game.firesExtinguished * fireSpeedupPerFire;
             if (!game.adversary.activatedAt) return adversaryStartSpeed * multiplier;
             const elapsed = Date.now() - game.adversary.activatedAt;
             const t = Math.min(elapsed / adversarySpeedRampTime, 1);
-            return (adversaryStartSpeed + t * (adversaryMaxSpeed - adversaryStartSpeed)) * multiplier;
+            const maxSpeed = getAdversaryMaxSpeed(game.level);
+            return (adversaryStartSpeed + t * (maxSpeed - adversaryStartSpeed)) * multiplier;
         }
 
         // Builds a wrong-turn detour for the adversary: to its current cell's center, into a random
