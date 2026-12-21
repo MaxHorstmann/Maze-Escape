@@ -201,6 +201,8 @@
             lockedExitChance: 0.5,     // Chance that an eligible level has a locked exit
             keyLevels: [1, 10, 20],    // Levels from which up to 1, 2, 3 keys may be needed
             fireDropSpeed: 5,    // Pixels per frame for fire drop animation
+            minimapMaxSize: 160,  // Max minimap size in px (shown when the maze doesn't fit on screen)
+            minimapMargin: 10,    // Gap between the minimap and the canvas edge in px
             colors: {
                 wall: '#2c3e50',
                 path: '#ecf0f1',
@@ -257,6 +259,9 @@
         const canvas = document.getElementById('maze-canvas');
         const ctx = canvas.getContext('2d');
         const canvasWrapper = document.getElementById('canvas-wrapper');
+        // Whole maze at 1 px per cell, scaled down onto the main canvas as the minimap
+        const minimapCanvas = document.createElement('canvas');
+        const minimapCtx = minimapCanvas.getContext('2d');
         const movesEl = document.getElementById('moves');
         const timeEl = document.getElementById('time');
         const levelEl = document.getElementById('level');
@@ -433,6 +438,77 @@
             game.camera.y = Math.max(0, Math.min(maxY, Math.round(game.player.y - canvas.height / 2)));
         }
 
+        function buildMinimap() {
+            const { colors } = CONFIG;
+            minimapCanvas.width = game.width;
+            minimapCanvas.height = game.height;
+            minimapCtx.fillStyle = colors.wall;
+            minimapCtx.fillRect(0, 0, game.width, game.height);
+            game.maze.forEach((row, y) => row.forEach((wall, x) => {
+                if (wall === 1) return;
+                minimapCtx.fillStyle = game.visited.has(`${x},${y}`) ? colors.visited : colors.path;
+                minimapCtx.fillRect(x, y, 1, 1);
+            }));
+        }
+
+        // Overview of the whole maze in the top-right corner, with the visible area outlined in red.
+        // Only shown when the maze doesn't fit on screen.
+        function drawMinimap() {
+            const { cellSize, colors, minimapMaxSize, minimapMargin } = CONFIG;
+            if (canvas.width >= game.width * cellSize && canvas.height >= game.height * cellSize) return;
+
+            const size = Math.min(minimapMaxSize, Math.floor(Math.min(canvas.width, canvas.height) * 0.35));
+            const scale = size / Math.max(game.width, game.height);  // Minimap px per maze cell
+            const w = game.width * scale;
+            const h = game.height * scale;
+            const left = canvas.width - w - minimapMargin;
+            const top = minimapMargin;
+            const toMap = (px, py) => ({ x: left + px / cellSize * scale, y: top + py / cellSize * scale });
+
+            // Fade the minimap while the player or fire is underneath it
+            const covers = (px, py) => {
+                const sx = px - game.camera.x;
+                const sy = py - game.camera.y;
+                return sx > left - cellSize && sx < left + w + cellSize && sy > top - cellSize && sy < top + h + cellSize;
+            };
+            const fade = covers(game.player.x, game.player.y) ||
+                (game.adversary.active && covers(game.adversary.x, game.adversary.y));
+
+            ctx.save();
+            ctx.globalAlpha = fade ? 0.35 : 0.9;
+            ctx.fillStyle = '#4ecdc4';
+            ctx.fillRect(left - 2, top - 2, w + 4, h + 4);
+            ctx.imageSmoothingEnabled = scale < 1;
+            ctx.drawImage(minimapCanvas, left, top, w, h);
+
+            const dot = (px, py, color, outline) => {
+                const p = toMap(px, py);
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, Math.max(2.5, scale * 0.6), 0, Math.PI * 2);
+                ctx.fill();
+                if (outline) {
+                    ctx.strokeStyle = outline;
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                }
+            };
+            const cellDot = (cell, color) => dot((cell.x + 0.5) * cellSize, (cell.y + 0.5) * cellSize, color);
+
+            cellDot(game.exit, keysRemaining() > 0 ? colors.lockedExit : colors.exit);
+            game.exitKeys.filter(k => !k.picked).forEach(k => cellDot(k, colors.key));
+            game.buckets.filter(b => !b.picked).forEach(b => cellDot(b, colors.bucket));
+            if (game.adversary.active) dot(game.adversary.x, game.adversary.y, colors.adversary, '#fff');
+            dot(game.player.x, game.player.y, colors.player, '#fff');
+
+            // Visible area
+            const view = toMap(game.camera.x, game.camera.y);
+            ctx.strokeStyle = '#ff0000';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(view.x, view.y, canvas.width / cellSize * scale, canvas.height / cellSize * scale);
+            ctx.restore();
+        }
+
         function render() {
             const { cellSize, colors } = CONFIG;
             
@@ -588,6 +664,8 @@
             }
 
             ctx.restore();
+
+            drawMinimap();
         }
 
         // ==================== GAME LOGIC ====================
@@ -802,7 +880,11 @@
                     movesEl.textContent = game.moves;
                     game.lastCellKey = cellKey;
                 }
-                game.visited.add(cellKey);
+                if (!game.visited.has(cellKey)) {
+                    game.visited.add(cellKey);
+                    minimapCtx.fillStyle = CONFIG.colors.visited;
+                    minimapCtx.fillRect(gridPos.x, gridPos.y, 1, 1);
+                }
 
                 // Check win condition
                 const distToExit = Math.sqrt(
@@ -1019,6 +1101,7 @@
             
             // Setup canvas
             resizeCanvas();
+            buildMinimap();
             
             // Reset UI
             movesEl.textContent = '0';
