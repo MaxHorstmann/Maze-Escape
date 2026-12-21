@@ -21,6 +21,7 @@ These features and fixes were added later with [Devin](https://app.devin.ai/sess
 - **Locked exits and keys:** from level 3, about half the levels have a locked exit, and you need to collect 1–3 keys hidden in side branches first ([#18](https://github.com/MaxHorstmann/Maze-Escape/pull/18)).
 - **Faster fires and more buckets:** each water bucket puts out the fire, but 4 seconds later a new, faster fire starts at the beginning; higher levels have up to 4 buckets spread along the route ([#19](https://github.com/MaxHorstmann/Maze-Escape/pull/19)).
 - **Minimap:** when the maze doesn't fit on screen, a minimap in the top-right corner shows the whole maze, the player, fires, keys, buckets and exit, with the visible area outlined in red ([#20](https://github.com/MaxHorstmann/Maze-Escape/pull/20)).
+- **Twice as fast:** the player, running and all fires move about twice as fast; from level 10 the fire's top speed grows a bit each level (up to just under running speed), so on higher levels you have to run most of the time ([#23](https://github.com/MaxHorstmann/Maze-Escape/pull/23)).
 - **Mother fire:** from level 8, a big, slow mother fire hovers over the walls toward you and shoots small fires that fly down the corridors until they hit a wall ([#21](https://github.com/MaxHorstmann/Maze-Escape/pull/21)).
 
 **Fixes**
